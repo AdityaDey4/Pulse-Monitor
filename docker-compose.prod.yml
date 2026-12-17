@@ -15,7 +15,10 @@ services:
     volumes:
       - redis_data:/data
 
-  web: &app
+  # Only "web" builds the image. socket and worker reuse it (no build section),
+  # so the app is built once, not three times in parallel.
+  web:
+    image: pulse-monitor:latest
     build:
       context: .
       args:
@@ -28,14 +31,19 @@ services:
     ports: ["3000:3000"]
 
   socket:
-    <<: *app
+    image: pulse-monitor:latest
+    env_file: .env
+    restart: unless-stopped
+    depends_on: [postgres, redis, web]
     command: npm run socket
     ports: ["3001:3001"]
 
   worker:
-    <<: *app
+    image: pulse-monitor:latest
+    env_file: .env
+    restart: unless-stopped
+    depends_on: [postgres, redis, web]
     command: npm run worker
-    ports: []
 
 volumes:
   postgres_data:
