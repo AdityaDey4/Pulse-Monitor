@@ -86,8 +86,8 @@ services:
     build:
       context: .
       args:
-        NEXT_PUBLIC_APP_URL: ${APP_URL}
-        NEXT_PUBLIC_SOCKET_URL: ${SOCKET_URL}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
+        NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL}
     env_file: .env
     restart: unless-stopped
     depends_on: [postgres, redis]
@@ -171,9 +171,6 @@ sudo mkswap /swapfile && sudo swapon /swapfile
 Create `.env` on the server (`nano .env`), replacing `<IP>`:
 
 ```env
-APP_URL=http://<IP>:3000
-SOCKET_URL=http://<IP>:3001
-
 POSTGRES_PASSWORD=<long random password>
 DATABASE_URL=postgresql://pulse:<same password>@postgres:5432/pulse_monitor
 REDIS_HOST=redis
@@ -181,7 +178,6 @@ REDIS_PORT=6379
 
 AUTH_SECRET=<output of: openssl rand -base64 32>
 AUTH_TRUST_HOST=true
-AUTH_URL=http://<IP>:3000
 AUTH_GITHUB_ID=...
 AUTH_GITHUB_SECRET=...
 AUTH_GOOGLE_ID=
@@ -260,8 +256,8 @@ Until you update the IP, the site looks broken: the page may load at the new IP,
    ```bash
    cd ~/app
    NEW_IP=<new ip>
-   sed -i -E "s#^(APP_URL|SOCKET_URL|AUTH_URL|NEXT_PUBLIC_APP_URL|NEXT_PUBLIC_SOCKET_URL)=http://[^:]+:#\1=http://${NEW_IP}:#" .env
-   grep -E "URL" .env     # check that all five lines show the new IP
+   sed -i -E "s#^(NEXT_PUBLIC_APP_URL|NEXT_PUBLIC_SOCKET_URL)=http://[^:]+:#\1=http://${NEW_IP}:#" .env
+   grep -E "URL" .env     # check that both lines show the new IP
    ```
 3. **Rebuild** (required: `NEXT_PUBLIC_*` values are baked in at build time) and restart:
    ```bash
@@ -346,9 +342,6 @@ Do **not** run `down -v`; it deletes the database and Redis volumes.
 4. Update `.env`:
    ```env
    DOMAIN=pulse.example.com
-   APP_URL=https://pulse.example.com
-   SOCKET_URL=https://pulse.example.com
-   AUTH_URL=https://pulse.example.com
    NEXT_PUBLIC_APP_URL=https://pulse.example.com
    NEXT_PUBLIC_SOCKET_URL=https://pulse.example.com
    ```
