@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
+  LayoutDashboard,
+  LogIn,
   //   Github,
   Activity,
   Zap,
@@ -204,12 +206,14 @@ function StatusWidget() {
 
 // ─── CTA Buttons ─────────────────────────────────────────────────────────────
 
-function CTAButtons() {
+function CTAButtons({ isLoggedIn = false }: { isLoggedIn?: boolean }) {
+  const AuthIcon = isLoggedIn ? LayoutDashboard : LogIn;
+
   return (
     <div className="flex flex-wrap items-center gap-3">
-      {/* Primary — View Demo */}
+      {/* Primary — Login / Dashboard */}
       <Link
-        href="#mission-control"
+        href={isLoggedIn ? "/dashboard" : "/login"}
         className={cn(
           "group inline-flex items-center gap-2 rounded-lg px-5 py-2.5",
           "bg-[#00D4FF] text-[#050816] text-sm font-semibold",
@@ -217,17 +221,30 @@ function CTAButtons() {
           "shadow-lg shadow-[#00D4FF]/20",
         )}
       >
-        View Demo
+        <AuthIcon className="w-4 h-4" />
+        {isLoggedIn ? "Go to Dashboard" : "Login"}
         <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
       </Link>
 
-      {/* Secondary — Architecture */}
+      {/* Secondary — View Demo */}
       <Link
-        href="#architecture"
+        href="#mission-control"
         className={cn(
           "inline-flex items-center gap-2 rounded-lg px-5 py-2.5",
           "border border-white/10 bg-white/4 text-white text-sm font-medium",
           "hover:bg-white/8 hover:border-white/16 transition-all duration-150",
+        )}
+      >
+        View Demo
+      </Link>
+
+      {/* Ghost — Architecture */}
+      <Link
+        href="#architecture"
+        className={cn(
+          "inline-flex items-center gap-2 rounded-lg px-4 py-2.5",
+          "text-slate-400 text-sm font-medium",
+          "hover:text-white transition-colors duration-150",
         )}
       >
         View Architecture
@@ -296,7 +313,7 @@ function BackgroundGrid() {
 
 // ─── Hero ─────────────────────────────────────────────────────────────────────
 
-export function Hero() {
+export function Hero({ isLoggedIn = false }: { isLoggedIn?: boolean }) {
   return (
     <section
       id="hero"
@@ -340,7 +357,7 @@ export function Hero() {
             </p>
 
             {/* CTA buttons */}
-            <CTAButtons />
+            <CTAButtons isLoggedIn={isLoggedIn} />
 
             {/* Metrics row */}
             <HeroMetrics />

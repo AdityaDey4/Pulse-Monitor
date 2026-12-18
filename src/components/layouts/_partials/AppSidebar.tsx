@@ -70,14 +70,19 @@ export function AppSidebar() {
           )}
         >
           {/* Logo with a resting-pulse ring — the literal "pulse" in Pulse Monitor */}
-          <div className="relative flex h-12 w-12 items-center justify-center">
+          <Link
+            href="/"
+            aria-label="Go to home page"
+            title="Home"
+            className="relative flex h-12 w-12 items-center justify-center rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+          >
             <span className="absolute inset-0 rounded-2xl bg-sidebar-primary/30 animate-ping" />
-            <div className="relative z-10 flex h-11 w-11 items-center justify-center rounded-2xl bg-sidebar-primary text-sidebar-primary-foreground shadow-lg shadow-sidebar-primary/25">
+            <div className="relative z-10 flex h-11 w-11 items-center justify-center rounded-2xl bg-sidebar-primary text-sidebar-primary-foreground shadow-lg shadow-sidebar-primary/25 transition-transform hover:scale-105">
               <HeartPulse
                 className={cn("transition-all", collapsed ? "h-5 w-5" : "h-6 w-6")}
               />
             </div>
-          </div>
+          </Link>
 
           {!collapsed && (
             <div className="flex flex-col items-center gap-1.5 text-center">
