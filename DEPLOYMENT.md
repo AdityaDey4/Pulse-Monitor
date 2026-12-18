@@ -1,129 +1,80 @@
-# Deploying Pulse Monitor on AWS (EC2 + Docker Compose)
+# Deploying Pulse Monitor on AWS (EC2 + Docker Compose + HTTPS)
 
-This guide deploys everything on **one EC2 instance** using Docker Compose.
-It starts with plain HTTP on the server's IP, and Section 13 covers adding a domain and HTTPS later with Caddy.
+This guide deploys everything on **one EC2 instance** using Docker Compose, served over **HTTPS** at
+`https://pulse-monitor.adityadey.xyz` through Caddy (automatic Let's Encrypt certificates).
+
+No Elastic IP is used. The instance's public IP changes when it is stopped and started, so the domain's
+DNS `A` record has to be updated when that happens (Section 10). Nothing needs rebuilding in that case.
 
 ## 1. Architecture
 
-| Piece | How it runs | Port |
+| Piece | How it runs | Exposed |
 |---|---|---|
-| Next.js web app | container `web` (`npm start`) | 3000 |
-| Socket.IO server | container `socket` (`npm run socket`) | 3001 |
+| Caddy (HTTPS proxy) | container `caddy` | 80, 443 |
+| Next.js web app | container `web` (`npm start`) | internal only (3000) |
+| Socket.IO server | container `socket` (`npm run socket`) | internal only (3001) |
 | BullMQ worker | container `worker` (`npm run worker`) | none |
 | PostgreSQL 17 | container `postgres` | internal only |
 | Redis 7 | container `redis` | internal only |
 
-External services: GitHub OAuth, Cloudinary, SendGrid. Google OAuth needs HTTPS, so it only works after Section 13.
+Caddy sends `/socket.io/*` to the socket server and everything else to the web app, all on one domain.
+That means one certificate and no CORS problems.
 
-The web, socket and worker containers share one image, built from the `Dockerfile`.
+External services: GitHub OAuth, Google OAuth, Cloudinary, SendGrid.
 
-> The files in Section 3 are drafts. Review them and test the build before relying on them.
+The web, socket and worker containers share one image, built once from the `Dockerfile`.
+
+> The files in Section 3 are in the repo. Review them and test the build before relying on them.
 
 ## 2. Prerequisites
 
 - An AWS account, with a budget alert set (Billing -> Budgets).
+- The domain `adityadey.xyz`, with access to its DNS settings.
 - The code on GitHub.
-- A GitHub OAuth app.
+- A GitHub OAuth app and a Google OAuth client.
 - A Cloudinary account.
 - A SendGrid API key, with the sender email verified.
 - `ssh` on your machine.
 
-## 3. Add deployment files to the repo
+## 3. Deployment files in the repo
 
-### `Dockerfile` (project root)
+- `Dockerfile`: builds the app image (Node 22, Prisma client, `next build`).
+- `.dockerignore`: keeps `node_modules`, `.next`, `.env*` and `.git` out of the image.
+- `docker-compose.prod.yml`: postgres, redis, web, socket, worker and caddy.
+- `Caddyfile`: the HTTPS reverse proxy routing.
 
-```dockerfile
-FROM node:22-slim
-RUN apt-get update && apt-get install -y openssl ca-certificates && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-COPY . .
+Key points:
+- Only `web` has a `build:` section and is tagged `pulse-monitor:latest`. `socket` and `worker` reuse that image, so the app is built once.
+- `web` and `socket` publish **no ports**. Only Caddy (80 and 443) is reachable from outside.
+- Postgres and Redis publish no ports either.
+- Dev dependencies stay in the image on purpose: the worker and socket scripts use `tsx`.
+- The Dockerfile raises Node's heap limit for the build only (`NODE_OPTIONS=--max-old-space-size=1536`).
 
-# NEXT_PUBLIC_* values are baked in at build time
-ARG NEXT_PUBLIC_APP_URL
-ARG NEXT_PUBLIC_SOCKET_URL
-ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL NEXT_PUBLIC_SOCKET_URL=$NEXT_PUBLIC_SOCKET_URL
-
-# placeholder so prisma.config.ts and the build don't fail
-ENV DATABASE_URL=postgresql://x:x@localhost:5432/x
-# raise Node's heap limit for the build only (not persisted into the runtime image)
-RUN npx prisma generate && NODE_OPTIONS=--max-old-space-size=1536 npm run build
-CMD ["npm", "start"]
+`Caddyfile`:
 ```
-
-Dev dependencies are kept on purpose: the worker and socket scripts use `tsx`.
-
-### `.dockerignore` (project root)
-
+{$DOMAIN} {
+    handle /socket.io/* {
+        reverse_proxy socket:3001
+    }
+    handle {
+        reverse_proxy web:3000
+    }
+}
 ```
-node_modules
-.next
-.env*
-.git
-```
-
-### `docker-compose.prod.yml` (project root)
-
-```yaml
-services:
-  postgres:
-    image: postgres:17
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: pulse
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: pulse_monitor
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    volumes:
-      - redis_data:/data
-
-  # Only "web" builds the image. socket and worker reuse it (no build section),
-  # so the app is built once, not three times in parallel.
-  web:
-    image: pulse-monitor:latest
-    build:
-      context: .
-      args:
-        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
-        NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL}
-    env_file: .env
-    restart: unless-stopped
-    depends_on: [postgres, redis]
-    command: npm start
-    ports: ["3000:3000"]
-
-  socket:
-    image: pulse-monitor:latest
-    env_file: .env
-    restart: unless-stopped
-    depends_on: [postgres, redis, web]
-    command: npm run socket
-    ports: ["3001:3001"]
-
-  worker:
-    image: pulse-monitor:latest
-    env_file: .env
-    restart: unless-stopped
-    depends_on: [postgres, redis, web]
-    command: npm run worker
-
-volumes:
-  postgres_data:
-  redis_data:
-```
-
-Postgres and Redis publish no ports, so they are reachable only from inside the Docker network.
 
 Build memory: `next build` needs roughly 2 GB or more. On a `t3.small`, **add swap before the first build** (Section 5).
 If it still fails with "JavaScript heap out of memory", use a `t3.medium` (4 GB) just for building, or raise the swap size.
 
-Commit and push these files.
+### Prisma migrations must be complete
+
+The server creates its database only from `prisma/migrations`. If you change `schema.prisma` and only run `prisma db push`
+locally, your local database has the new tables but a fresh server does not, and pages fail with
+`The table public.<Name> does not exist` (error code `P2021`).
+
+Always create schema changes with a migration and commit the generated folder:
+```powershell
+npx prisma migrate dev --name <what_changed>
+```
 
 ## 4. AWS setup
 
@@ -138,18 +89,31 @@ Commit and push these files.
    | Port | Source |
    |---|---|
    | 22 | your IP only |
-   | 3000 | anywhere (or your IP while testing) |
-   | 3001 | anywhere (or your IP while testing) |
+   | 80 | anywhere (needed for certificate issuing and the HTTP to HTTPS redirect) |
+   | 443 | anywhere |
 
-   Do **not** open 5432 or 6379.
-4. **No Elastic IP is used in this setup.** The instance gets an auto-assigned public IPv4 address.
-   Below, `<IP>` means that public IP (EC2 -> Instances -> "Public IPv4 address").
-   **Important:** this IP **changes every time the instance is stopped and started** (not on a plain reboot).
-   See Section 10 for what to do when it changes.
+   Do **not** open 3000, 3001, 5432 or 6379.
+4. **No Elastic IP.** The instance gets an auto-assigned public IPv4 address
+   (EC2 -> Instances -> "Public IPv4 address"). Below, `<IP>` means that address.
+   It **changes every time the instance is stopped and started** (not on a plain reboot). See Section 10.
 
-## 5. Prepare the server
+## 5. DNS
 
-```bash
+In the DNS settings for `adityadey.xyz`, create an `A` record:
+
+| Type | Name | Value | TTL |
+|---|---|---|---|
+| A | `pulse-monitor` | `<IP>` | 60 seconds (low, so changes spread quickly) |
+
+Check that it resolves before starting Caddy:
+```powershell
+nslookup pulse-monitor.adityadey.xyz
+```
+It must return `<IP>`. Caddy can't get a certificate until it does.
+
+## 6. Prepare the server
+
+```powershell
 ssh -i pulse-key.pem ubuntu@<IP>
 ```
 
@@ -171,33 +135,39 @@ cd app
 
 Use a deploy key or a personal access token if the repo is private.
 
-If builds get killed for lack of memory, add swap:
+Add swap (needed for builds on a 2 GB instance):
 
 ```bash
-sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile
 sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+free -h
 ```
 
-## 6. Configure the environment
+## 7. Configure the environment
 
-Create `.env` on the server (`nano .env`), replacing `<IP>`:
+Create `.env` in `~/app` on the server (`nano .env`). It must be named exactly `.env`: Compose reads it for the
+`${...}` values in `docker-compose.prod.yml`, and passes it into the containers.
 
 ```env
-POSTGRES_PASSWORD=<long random password>
+DOMAIN=pulse-monitor.adityadey.xyz
+
+POSTGRES_PASSWORD=<long random alphanumeric password>
 DATABASE_URL=postgresql://pulse:<same password>@postgres:5432/pulse_monitor
 REDIS_HOST=redis
 REDIS_PORT=6379
 
 AUTH_SECRET=<output of: openssl rand -base64 32>
 AUTH_TRUST_HOST=true
+AUTH_URL=https://pulse-monitor.adityadey.xyz
 AUTH_GITHUB_ID=...
 AUTH_GITHUB_SECRET=...
-AUTH_GOOGLE_ID=
-AUTH_GOOGLE_SECRET=
+AUTH_GOOGLE_ID=...
+AUTH_GOOGLE_SECRET=...
 
 SOCKET_PORT=3001
-NEXT_PUBLIC_APP_URL=http://<IP>:3000
-NEXT_PUBLIC_SOCKET_URL=http://<IP>:3001
+NEXT_PUBLIC_APP_URL=https://pulse-monitor.adityadey.xyz
+NEXT_PUBLIC_SOCKET_URL=https://pulse-monitor.adityadey.xyz
 
 CLOUDINARY_CLOUD_NAME=...
 CLOUDINARY_API_KEY=...
@@ -209,85 +179,93 @@ SENDGRID_API_KEY=...
 ```
 
 Notes:
-- URL-encode special characters in the database password inside `DATABASE_URL`.
+- The URLs have **no port**: Caddy serves on the standard 443.
+- Hosts must be `postgres` and `redis` (the Docker service names), not `localhost`.
+- `POSTGRES_PASSWORD` and the password inside `DATABASE_URL` must be identical. Use letters and digits only to avoid URL-encoding problems.
+- Don't wrap values in quotes.
+- `AUTH_URL` is read by Auth.js itself (it isn't referenced in the app code). Without it, Auth.js can guess the wrong address and send `localhost` as the OAuth callback.
 - `chmod 600 .env`, and never commit it.
 - `NEXT_PUBLIC_*` values are baked in at build time. After changing them, rebuild.
+- Use new production secrets (`AUTH_SECRET`, DB password), not your local ones.
 
-## 7. Configure the GitHub OAuth app
+## 8. Configure the OAuth apps
 
-GitHub -> Settings -> Developer settings -> OAuth Apps:
+A GitHub OAuth app accepts **only one callback URL**. Use a separate OAuth app for production, so your local
+`http://localhost:3000` setup keeps working.
 
-- Homepage URL: `http://<IP>:3000`
-- Authorization callback URL: `http://<IP>:3000/api/auth/callback/github`
+**GitHub** -> Settings -> Developer settings -> OAuth Apps:
+- Homepage URL: `https://pulse-monitor.adityadey.xyz`
+- Authorization callback URL: `https://pulse-monitor.adityadey.xyz/api/auth/callback/github`
+- Leave "Allow wildcard matching" unticked.
 
-Google login is skipped for now: Google rejects `http://<IP>` redirect URIs.
-SendGrid: make sure `SMTP_FROM_EMAIL` is a verified sender.
+**Google** -> Google Cloud Console -> Credentials -> your OAuth client:
+- Authorized JavaScript origin: `https://pulse-monitor.adityadey.xyz`
+- Authorized redirect URI: `https://pulse-monitor.adityadey.xyz/api/auth/callback/google`
 
-## 8. Build, migrate, start
+**SendGrid**: make sure `SMTP_FROM_EMAIL` is a verified sender.
+
+## 9. Build, migrate, start
 
 ```bash
-docker compose -f docker-compose.prod.yml build
+cd ~/app
+docker compose -f docker-compose.prod.yml build web
 docker compose -f docker-compose.prod.yml up -d postgres redis
 docker compose -f docker-compose.prod.yml run --rm web npx prisma migrate deploy
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-## 9. Verify
+Check before starting that Compose sees your variables:
+```bash
+docker compose -f docker-compose.prod.yml config | grep -E "DOMAIN|POSTGRES_PASSWORD|NEXT_PUBLIC"
+```
+There must be no "variable is not set" warnings.
+
+Then verify:
 
 ```bash
 docker compose -f docker-compose.prod.yml ps
+docker compose -f docker-compose.prod.yml logs --tail 50 caddy     # look for a certificate being obtained
 docker compose -f docker-compose.prod.yml logs -f web socket worker
 ```
 
-Then open `http://<IP>:3000` and check:
-1. The page loads and GitHub sign-in works.
-2. You can create a monitor, and the worker runs checks.
-3. Live updates arrive (browser dev tools -> Network -> WS shows a `socket.io` connection).
-4. A down alert sends an email.
+Open `https://pulse-monitor.adityadey.xyz` and check:
+1. The page loads with a valid certificate.
+2. GitHub and Google sign-in both work.
+3. You can create a monitor, and the worker runs checks.
+4. Live updates arrive (browser dev tools -> Network -> WS shows a `socket.io` connection).
+5. A down alert sends an email.
 
 ## 10. Restarts and IP changes (no Elastic IP)
-
-Which restart are you doing?
 
 | Action | Public IP changes? | What to do |
 |---|---|---|
 | `docker compose restart` / container crash | No | Nothing. |
 | Instance **reboot** (EC2 -> Reboot, or `sudo reboot`) | No | Nothing. Docker starts on boot and `restart: unless-stopped` brings the containers back. |
-| Instance **stop, then start** (including stop to save cost, or a stop caused by AWS maintenance) | **Yes** | Follow the steps below. |
+| Instance **stop, then start** (including a stop caused by AWS maintenance) | **Yes** | Update the DNS record (below). |
 
-Until you update the IP, the site looks broken: the page may load at the new IP, but GitHub login fails
-(the callback URL points at the old IP) and live updates fail (the socket URL baked into the build is the old IP).
+### After a stop and start
 
-### Steps after the IP changes
+Only the DNS record needs to change. The app, the OAuth callbacks and the `.env` all use the **domain**,
+so there is **no rebuild and no `.env` change**.
 
-1. Get the new IP from the EC2 console, or on the server:
-   ```bash
-   curl -s http://checkip.amazonaws.com
+1. Get the new IP from the EC2 console (or from the server: `curl -s http://checkip.amazonaws.com`).
+2. In your DNS settings, change the `A` record for `pulse-monitor` to the new IP.
+3. Wait for DNS to update (about a minute with a 60-second TTL) and check:
+   ```powershell
+   nslookup pulse-monitor.adityadey.xyz
    ```
-2. SSH in with the new IP and update the URLs in `.env`:
-   ```bash
-   cd ~/app
-   NEW_IP=<new ip>
-   sed -i -E "s#^(NEXT_PUBLIC_APP_URL|NEXT_PUBLIC_SOCKET_URL)=http://[^:]+:#\1=http://${NEW_IP}:#" .env
-   grep -E "URL" .env     # check that both lines show the new IP
-   ```
-3. **Rebuild** (required: `NEXT_PUBLIC_*` values are baked in at build time) and restart:
-   ```bash
-   docker compose -f docker-compose.prod.yml build
-   docker compose -f docker-compose.prod.yml up -d
-   ```
-   The database and Redis data are kept (they live in Docker volumes).
-4. Update the GitHub OAuth app (Settings -> Developer settings -> OAuth Apps):
-   - Homepage URL: `http://<new ip>:3000`
-   - Callback URL: `http://<new ip>:3000/api/auth/callback/github`
-5. If you restricted ports 3000 or 3001 in the security group to your own IP, update that too if your IP changed.
-6. Open `http://<new ip>:3000` and verify as in Section 9.
+4. Open `https://pulse-monitor.adityadey.xyz`.
+5. SSH uses the new IP too: `ssh -i pulse-key.pem ubuntu@<new IP>`. If you limited port 22 to your own IP, that rule doesn't change.
 
-### Avoiding all of this
+Until the record is updated, the site is unreachable. Caddy keeps the existing certificate in the `caddy_data`
+volume and renews it automatically (about 30 days before expiry), as long as DNS points at the server when
+the renewal happens.
+
+### Reducing the hassle
 
 - Don't stop the instance; reboot it instead if you only need a restart.
-- Or attach an Elastic IP later (free while attached to a running instance; AWS charges for public IPv4 addresses in general, so check current pricing).
-- Or use a domain name (Section 13). With a domain, you only update the DNS record when the IP changes, and no rebuild is needed.
+- Keep the DNS TTL low (60 seconds).
+- Or attach an Elastic IP later and set the `A` record once. AWS now charges for every public IPv4 address, including the auto-assigned one, so an Elastic IP costs about the same.
 
 ## 11. Day-to-day operations
 
@@ -296,9 +274,15 @@ Redeploy after pushing changes:
 ```bash
 cd ~/app
 git pull
-docker compose -f docker-compose.prod.yml build
+docker compose -f docker-compose.prod.yml build web
 docker compose -f docker-compose.prod.yml run --rm web npx prisma migrate deploy
 docker compose -f docker-compose.prod.yml up -d
+```
+
+`.env` is not in git, so `git pull` doesn't bring new variables: add them to the server's `.env` first.
+`.env` changes reach a container only when it is recreated:
+```bash
+docker compose -f docker-compose.prod.yml up -d --force-recreate web socket worker
 ```
 
 Other useful commands:
@@ -307,9 +291,33 @@ Other useful commands:
 docker compose -f docker-compose.prod.yml logs -f worker      # follow one service's logs
 docker compose -f docker-compose.prod.yml restart worker      # restart one service
 docker compose -f docker-compose.prod.yml down                # stop everything (data volumes are kept)
+docker image prune -f                                         # reclaim disk from old images
 ```
 
-Do **not** run `down -v`; it deletes the database and Redis volumes.
+Do **not** run `down -v`; it deletes the database, Redis and certificate volumes.
+
+### Viewing the database
+
+On the server (`User` needs the double quotes because of the capital letter):
+
+```bash
+cd ~/app
+docker compose -f docker-compose.prod.yml exec postgres psql -U pulse -d pulse_monitor -c '\dt'
+docker compose -f docker-compose.prod.yml exec postgres psql -U pulse -d pulse_monitor -c '\d "User"'
+docker compose -f docker-compose.prod.yml exec postgres psql -U pulse -d pulse_monitor -c 'SELECT id, email, name FROM "User";'
+```
+
+For a GUI (DBeaver, TablePlus, Prisma Studio), use an SSH tunnel and publish Postgres on the server's loopback only,
+by adding this to the `postgres` service:
+```yaml
+    ports: ["127.0.0.1:5432:5432"]
+```
+Then `docker compose -f docker-compose.prod.yml up -d postgres`, and on your machine (leave it open; local port 5433
+avoids clashing with a local Postgres):
+```powershell
+ssh -i pulse-key.pem -N -L 5433:127.0.0.1:5432 ubuntu@<IP>
+```
+Connect to host `localhost`, port `5433`, database `pulse_monitor`, user `pulse`. Never open 5432 in the security group.
 
 ## 12. Backups and security
 
@@ -320,66 +328,34 @@ Do **not** run `down -v`; it deletes the database and Redis volumes.
   Copy dumps to S3, and automate with cron.
 - **EBS snapshots:** EC2 -> Lifecycle Manager, daily.
 - **Alarms:** CloudWatch alarm on the instance status check and CPU.
-- **Hardening:** `sudo apt install unattended-upgrades`; keep SSH limited to your IP; once on HTTPS, close 3000 and 3001.
-- Until HTTPS is set up, logins and cookies travel unencrypted, so don't put real users on it.
+- **Hardening:** `sudo apt install unattended-upgrades`; keep SSH limited to your IP.
+- **Secrets:** if a secret was ever pasted somewhere public (chat, screenshot, commit), rotate it.
+  To change the database password, change it inside the running database as well:
+  ```bash
+  docker compose -f docker-compose.prod.yml exec postgres psql -U pulse -d pulse_monitor -c "ALTER USER pulse PASSWORD 'NEW_PASSWORD';"
+  ```
+  then update both `POSTGRES_PASSWORD` and `DATABASE_URL` in `.env` and recreate web, socket and worker.
 
-## 13. Adding a domain and HTTPS (Caddy) later
-
-1. Point an `A` record for your domain (for example `pulse.example.com`) at the instance's public IP.
-2. Add a `Caddyfile` in the project root:
-   ```
-   {$DOMAIN} {
-       handle /socket.io/* {
-           reverse_proxy socket:3001
-       }
-       handle {
-           reverse_proxy web:3000
-       }
-   }
-   ```
-3. Add the service and volume to `docker-compose.prod.yml`:
-   ```yaml
-     caddy:
-       image: caddy:2
-       restart: unless-stopped
-       ports: ["80:80", "443:443"]
-       environment:
-         DOMAIN: ${DOMAIN}
-       volumes:
-         - ./Caddyfile:/etc/caddy/Caddyfile
-         - caddy_data:/data
-       depends_on: [web, socket]
-   ```
-   Add `caddy_data:` under `volumes:`, and remove the `ports` lines from `web` and `socket`.
-4. Update `.env`:
-   ```env
-   DOMAIN=pulse.example.com
-   NEXT_PUBLIC_APP_URL=https://pulse.example.com
-   NEXT_PUBLIC_SOCKET_URL=https://pulse.example.com
-   ```
-5. Security group: open 80 and 443, close 3000 and 3001.
-6. Update OAuth callbacks:
-   - GitHub: `https://pulse.example.com/api/auth/callback/github`
-   - Google (now possible): authorized origin `https://pulse.example.com`, redirect URI `https://pulse.example.com/api/auth/callback/google`; fill in `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET`.
-7. Rebuild and restart (the `NEXT_PUBLIC_*` values changed):
-   ```bash
-   docker compose -f docker-compose.prod.yml build
-   docker compose -f docker-compose.prod.yml up -d
-   ```
-
-## 14. Troubleshooting
+## 13. Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| Login redirects or callback errors | `AUTH_URL` / `AUTH_TRUST_HOST` missing, or OAuth callback URL doesn't match |
-| Live updates don't connect | `NEXT_PUBLIC_SOCKET_URL` wrong at build time (rebuild), or port 3001 blocked |
-| Build killed | Out of memory: use a larger instance or add swap (Section 5) |
-| `prisma migrate deploy` can't connect | Wrong `DATABASE_URL` host (must be `postgres`) or password mismatch with `POSTGRES_PASSWORD` |
-| Worker not processing | Check `logs worker`; confirm `REDIS_HOST=redis` |
-| Caddy has no certificate | DNS not pointing at the instance IP yet, or ports 80/443 closed |
-| Emails not sent | SendGrid sender not verified, or invalid API key |
+| Compose warns "variable is not set" | `.env` is missing, misnamed (for example `.env.production`) or in the wrong folder. It must be `~/app/.env`. |
+| Postgres container keeps restarting | `POSTGRES_PASSWORD` was blank. Fix `.env`; if the volume was created with a blank password and has no real data yet, `down -v` and start again. |
+| Caddy has no certificate | DNS doesn't point at the current IP yet, or ports 80/443 are closed. Check `logs caddy`. |
+| Site unreachable after a stop/start | The public IP changed. Update the DNS `A` record (Section 10). |
+| GitHub: "redirect_uri is not associated with this application" | The OAuth app's callback URL doesn't match, or `AUTH_URL` is missing so Auth.js sent `localhost`. Set `AUTH_URL` and recreate the containers. |
+| Login shows `AccessDenied` | A database error in the sign-in callback (missing tables because migrations weren't applied), or the GitHub account has no email. Check `logs web`. |
+| Page says "This page couldn't load" | Read `docker compose -f docker-compose.prod.yml logs --tail 100 web` for the error with that digest. `P2021` means a missing table: a migration is missing from the repo. |
+| Live updates don't connect | `NEXT_PUBLIC_SOCKET_URL` wrong at build time (fix and rebuild), or the Caddy `/socket.io/*` route is broken. |
+| Build killed or "heap out of memory" | Add swap (Section 6) or build on a `t3.medium`. |
+| Build fails with a missing module | A file is missing from git. Run `npm run build` locally first. A stale `.next` folder can also cause odd type errors: delete it and rebuild. |
+| `prisma migrate deploy` can't connect | Wrong `DATABASE_URL` host (must be `postgres`) or the password doesn't match `POSTGRES_PASSWORD`. |
+| Worker not processing | Check `logs worker`; confirm `REDIS_HOST=redis`. |
+| Emails not sent | SendGrid sender not verified, or invalid API key. |
 
-## 15. Moving to managed services later (optional)
+## 14. Moving to managed services later (optional)
 
 - **RDS PostgreSQL:** private subnet, allow 5432 only from the EC2 security group; set `DATABASE_URL` to the RDS endpoint; remove the `postgres` service.
 - **ElastiCache Redis:** same VPC; choose a cluster without in-transit encryption, because `src/lib/redis.ts` only sets host and port (no TLS or password); set `REDIS_HOST`; remove the `redis` service.
+- **Fixed address:** attach an Elastic IP, or move to an ALB so the IP no longer matters.
