@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
-import { ExternalLink } from "lucide-react";
+import { LayoutDashboard, LogIn } from "lucide-react";
 
 // ─── Logo ─────────────────────────────────────────────────────────────────────
 
@@ -41,7 +41,10 @@ const NAV_LINKS = [
 
 // ─── Navbar ───────────────────────────────────────────────────────────────────
 
-export function Navbar() {
+export function Navbar({ isLoggedIn = false }: { isLoggedIn?: boolean }) {
+  const authHref = isLoggedIn ? "/dashboard" : "/login";
+  const authLabel = isLoggedIn ? "Dashboard" : "Login";
+  const AuthIcon = isLoggedIn ? LayoutDashboard : LogIn;
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -97,9 +100,9 @@ export function Navbar() {
               <span className="hidden lg:inline">GitHub</span>
             </a>
 
-            {/* Live Demo — primary CTA */}
+            {/* Login / Dashboard — primary CTA */}
             <Link
-              href="#mission-control"
+              href={authHref}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-xl px-4 py-2",
                 "bg-[#00D4FF] text-[#050816] text-[13px] font-semibold",
@@ -107,8 +110,8 @@ export function Navbar() {
                 "shadow-lg shadow-[#00D4FF]/20"
               )}
             >
-              <ExternalLink className="w-3.5 h-3.5" />
-              Live Demo
+              <AuthIcon className="w-3.5 h-3.5" />
+              {authLabel}
             </Link>
 
             {/* Mobile menu toggle */}
@@ -156,11 +159,12 @@ export function Navbar() {
                 GitHub
               </a>
               <Link
-                href="#mission-control"
+                href={authHref}
                 onClick={() => setMobileOpen(false)}
                 className="flex-1 flex items-center justify-center gap-2 rounded-lg px-3 py-2 bg-[#00D4FF] text-[#050816] text-[13px] font-semibold"
               >
-                Live Demo
+                <AuthIcon className="w-3.5 h-3.5" />
+                {authLabel}
               </Link>
             </div>
           </div>
