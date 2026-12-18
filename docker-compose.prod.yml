@@ -28,7 +28,7 @@ services:
     restart: unless-stopped
     depends_on: [postgres, redis]
     command: npm start
-    ports: ["3000:3000"]
+    # no published ports: reachable only through Caddy
 
   socket:
     image: pulse-monitor:latest
@@ -36,7 +36,7 @@ services:
     restart: unless-stopped
     depends_on: [postgres, redis, web]
     command: npm run socket
-    ports: ["3001:3001"]
+    # no published ports: reachable only through Caddy
 
   worker:
     image: pulse-monitor:latest
@@ -45,6 +45,21 @@ services:
     depends_on: [postgres, redis, web]
     command: npm run worker
 
+  # HTTPS reverse proxy: gets and renews a Let's Encrypt certificate for ${DOMAIN}
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web, socket]
+
 volumes:
   postgres_data:
   redis_data:
+  caddy_data:
+  caddy_config:

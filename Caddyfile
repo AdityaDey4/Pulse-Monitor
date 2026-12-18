@@ -1,0 +1,11 @@
+{$DOMAIN} {
+    # Socket.IO (WebSocket + long polling) goes to the socket server
+    handle /socket.io/* {
+        reverse_proxy socket:3001
+    }
+
+    # Everything else goes to the Next.js app
+    handle {
+        reverse_proxy web:3000
+    }
+}
